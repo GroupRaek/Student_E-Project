@@ -9,7 +9,7 @@
   - the grey parts of the form, filled in after the project (actual results, evaluation, PR/PO, actual spending, sections 12-13)
   - booking a room or building. Places are only text
   - email notifications (Release 2)
-- Sending data to another system is an **open question**, not a plan. See the end of this file.
+- **E-Project is the faculty's separate system.** After staff approve, they copy the data into it by hand. In Release 1, our system does not send anything to it.
 
 ## Overview
 
@@ -190,6 +190,7 @@ erDiagram
         bigint activity_id FK
         bigint category_id FK
         bigint budget_rate_id FK
+        boolean no_rate_applies "TRUE = no limit fits"
         varchar description "S10"
         decimal quantity
         varchar unit
@@ -297,7 +298,7 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 | 10 | The totals (รวม) | Not saved, calculated each time | budget `incomeTotal`, `activityTotals[]`, `total` |
 | 11 | ผลที่คาดว่าจะได้รับ | `proposals.expected_results` | `expectedResults` |
 
-**Kept, but not on the form:** advisor, members, attachments, and `proposals.start_date` / `end_date` (the form's dates are in the work plan).
+**Ours, not on the form:** `budget_items.no_rate_applies` ("no limit applies"), advisor, members, attachments, and `proposals.start_date` / `end_date` (the form's dates are in the work plan).
 
 ## How a budget line is calculated
 
@@ -315,12 +316,14 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 | Status | Meaning | Next step |
 |---|---|---|
 | `draft` | Student is still writing | Student submits → `submitted` |
-| `submitted` | Waiting for the advisor | Advisor acknowledges → `waiting_staff_review` |
+| `submitted` | Waiting for the advisor | Advisor acknowledges → `waiting_staff_review`, or returns it with a reason → `rejected` (ASSUMPTION) |
 | `waiting_staff_review` | Waiting for staff | Staff decide → `approved` or `rejected` |
 | `rejected` | Returned for revision | Student edits and submits again → `submitted` |
 | `approved` | Finished | None |
 
-- After a rejection, the proposal goes back to the advisor. Issue #17 plans this step for later: "Re-acknowledgement after staff rejection is a separate item for Sprint 2".
+- The advisor's return helps when there is a mistake or the wrong advisor was chosen. The student can then change the advisor too.
+- **Still stuck in two cases:** the advisor never answers, or the advisor's account is blocked after the submit. Letting the student withdraw to `draft` would solve both. The team must decide.
+- After a rejection, the student submits again and the proposal goes back to the advisor. Issue #17 plans this step for later: "Re-acknowledgement after staff rejection is a separate item for Sprint 2".
 
 ## Rules the backend must check
 
@@ -331,7 +334,8 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 - Only project members, the assigned advisor and staff can open a proposal or its files (#5). ASSUMPTION: the advisor and staff cannot open a `draft`.
 - Only a student can create a proposal. The creator is saved as leader at the same time (#15).
 - `advisor_id` must be a user with the advisor role. Members must be students.
-- Only the assigned advisor can acknowledge. Only staff can approve or reject (#17, #18).
+- Only the assigned advisor can acknowledge (#17). Only staff can approve (#18).
+- Returning a proposal (`rejected`) always needs a reason. The assigned advisor can do it only in `submitted` (ASSUMPTION), staff only in `waiting_staff_review` (#18).
 
 **Status**
 - Statuses can only change in the order shown above. Staff cannot review before the advisor acknowledges (#17).
@@ -345,7 +349,7 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 - There is exactly one leader. The database blocks a second leader, but not a missing one.
 - Every budget line is complete, and `quantity_2` and `unit_2` are both filled in or both empty.
 - A line over 100,000 THB has a reason.
-- No unit rate is above the announced limit (#16). The student chooses the limit, and the backend must check that it is right: same category, same `unit` and `unit_2`, correct date.
+- No unit rate is above the announced limit (#16). The student chooses the limit, and the backend must check that it is right: same category, same `unit` and `unit_2`, correct date. If no limit fits the item, the student sets `no_rate_applies` instead.
 - "Other" is not above 10% of all spending in the proposal, including "Other" itself (#16).
 
 **Saving the form pages**
@@ -378,7 +382,8 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 | Question | What we assume for now |
 |---|---|
 | Is the 10% for "Other" measured against the whole proposal or each activity? The form says "โครงการ/กิจกรรม" (project/activity). And does that total include "Other"? (#16) | The whole proposal, including "Other" |
-| What if the advisor disagrees with a proposal? (#17) | No option for this: the advisor can only acknowledge |
+| What if the advisor finds a mistake or is the wrong person? (#17) | The advisor returns it with a reason. The team must agree. The other option is that the student takes it back to `draft` (withdraw), which also helps if the advisor never answers or is blocked |
+| Can the advisor write a comment when they acknowledge? | No. The only text from the advisor is the reason for returning it |
 | Can a student be added as a member before their first sign-in? | Yes, but their `users` row must exist first. Adding a member never creates it |
 | Who creates the first `users` rows and sets each person's role? (#8) | Not decided. #8 suggests a role table managed by staff |
 | Which date decides the price limit: saving, submitting or spending the money? (#16) | Today's Thai date while editing and on submit |
@@ -391,8 +396,9 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 | Question | What we assume for now |
 |---|---|
 | **A price above the announced limit:** block it, or allow it? #16 says it cannot be submitted. The form's ** note allows it with a reason and special approval. | **A: block it** (#16). To switch to **B: allow it with a reason**, only the backend check changes. The reason column already exists. The form puts ** only on speakers' pay, food, snacks, both kinds of accommodation, and souvenirs, so also ask if B is for these only. The form also says costs can be averaged but not above the announced rates |
-| Is E-Project the system we build, or another faculty system that needs our data? (#10) | Not decided. The team's dev lead says we are building E-Project. `prd.md` says data goes to the faculty's E-Project |
-| What happens after staff approve? | Nothing more in our system: `approved` is the last status |
+| What is E-Project? (#10) | **Answered in the team's review:** it is the faculty's external system, as `prd.md` says. Staff copy the data into it by hand |
+| What happens after staff approve? | `approved` is the last status in our system. Staff then copy the data into E-Project |
+| Does Release 2 need an export file for staff? `prd.md` mentions a "system export" | Not in this design |
 | The form has no student list and no advisor. Does the client want them as extra parts? | Yes, both are kept |
 | Is the version of 4 Nov 2568 the one the client uses? | Yes |
 | Can a project have more than one type, or more than one CMU strategy? | One type. Several CMU strategies |

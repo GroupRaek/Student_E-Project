@@ -311,6 +311,8 @@ CREATE TABLE budget_items (
     activity_id    BIGINT,  -- which activity this money is for
     category_id    BIGINT,
     budget_rate_id BIGINT,  -- the limit that applies (empty = no limit linked)
+    -- TRUE = the student says no announced limit fits this item. Staff should check these lines.
+    no_rate_applies BOOLEAN NOT NULL DEFAULT FALSE,
     description    VARCHAR(500),   -- รายการ
     quantity       DECIMAL(10,2),  -- the first number
     unit           VARCHAR(50),    -- what it counts, e.g. คน, ห้อง, ชิ้น
@@ -342,6 +344,8 @@ CREATE TABLE budget_items (
         FOREIGN KEY (category_id) REFERENCES budget_categories (id) ON DELETE RESTRICT,
     CONSTRAINT fk_items_rate
         FOREIGN KEY (budget_rate_id) REFERENCES budget_rates (id) ON DELETE RESTRICT,
+    -- A line cannot have a limit and also say that no limit applies.
+    CONSTRAINT chk_items_no_rate CHECK (NOT no_rate_applies OR budget_rate_id IS NULL),
     CONSTRAINT chk_items_quantity CHECK (quantity > 0),
     CONSTRAINT chk_items_quantity_2 CHECK (quantity_2 > 0),
     CONSTRAINT chk_items_unit_rate CHECK (unit_rate >= 0)
@@ -352,7 +356,8 @@ CREATE TABLE reviews (
     id          BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
     proposal_id BIGINT NOT NULL,
     reviewer_id BIGINT NOT NULL,
-    -- 'acknowledged' is for the advisor. 'approved' and 'rejected' are for staff.
+    -- 'acknowledged' is for the advisor. 'approved' is for staff.
+    -- 'rejected' = returned with a reason, by staff or (ASSUMPTION: the team must agree) by the advisor.
     decision    ENUM('acknowledged', 'approved', 'rejected') NOT NULL,
     reason      TEXT,  -- shown to the student
     created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

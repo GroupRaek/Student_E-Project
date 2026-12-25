@@ -37,6 +37,8 @@ info:
 
     **Status flow**
     - `draft` → `submitted` (waiting for the advisor) → `waiting_staff_review` → `approved` or `rejected`.
+    - ASSUMPTION: the advisor can also return a proposal with a reason: `submitted` → `rejected`.
+    - After `approved`, staff copy the data by hand into E-Project, the faculty's separate system.
     - ASSUMPTION: `rejected` means returned for revision. The student edits and submits again → `submitted`.
       Issue #17 plans re-acknowledgement for Sprint 2.
 
@@ -321,7 +323,7 @@ paths:
 
         | Step | Needed before submitting |
         |---|---|
-        | `details` | `title`, `projectType`, `coordinatingUnit`, `responsibleUnit`, `kpiOwner`, `description`, `expectedResults`, `advisorId` (still active) |
+        | `details` | `title`, `responsibleUnit`, `description`, `expectedResults`, `advisorId` (still active) |
         | `strategies` | At least 1 CMU and 1 faculty strategy. `percentage` for each faculty one, `otherText` for "other" |
         | `activities` | At least 1 activity. Each one has a `name`, at least 1 step of each phase, 1 place and 1 indicator. Only a step's `note` can be empty |
         | `participants` | At least 1 `target` group. Every group is complete |
@@ -329,7 +331,7 @@ paths:
         | `attachments` | Nothing yet: the form does not list mandatory files |
         | `budget` | At least 1 income source and 1 spending line. See "blocks submitting" in `PUT .../budget` |
 
-        Not required: `jointUnits`, `startDate`, `endDate`, `budgetCode`, and the four plan and code fields of an income source.
+        Not required: `projectType`, `coordinatingUnit` and `kpiOwner` (the dev lead reported that an approved proposal left them empty), `jointUnits`, `startDate`, `endDate`, `budgetCode`, and the four plan and code fields of an income source.
       responses:
         '200':
           description: The checklist.
@@ -783,17 +785,18 @@ paths:
         - "Other" above 10% of the total: "Other must not exceed 10% of total". Exactly 10% is allowed.
           ASSUMPTION: the total includes "Other".
         - A limit exists for this category and units, but none was chosen (`RATE_NOT_SELECTED`).
+          If none of them fits the item, send `noRateApplies: true` and this problem goes away.
         - The chosen limit has another category or other units, or is out of date (`RATE_NOT_VALID`).
           "Units" means both `unit` and `unit2`.
         - A line over 100,000 THB without a `specialApprovalReason` (`REQUIRED`). With a reason it can be submitted.
-        - An empty field, no spending lines or no income sources (`REQUIRED`). These can stay empty: `budgetRateId` if there is no limit,
+        - An empty field, no spending lines or no income sources (`REQUIRED`). These can stay empty: `budgetRateId` if there is no limit or `noRateApplies` is true,
           `quantity2` with `unit2` (both or neither), `budgetCode`, `specialApprovalReason` up to 100,000 THB,
           and `planName`, `workName`, `moneyCategory` and `projectCode` of an income source.
           `otherText` is needed only for the income type `other`.
 
         **Not saved** (422): quantity of 0 or less, negative price or amount, more than 2 decimals, text too long,
         or a category, limit or activity that does not exist (or an activity of another proposal).
-        Also `otherText` on an income type that is not `other`, or `planName`, `workName`, `moneyCategory`
+        Also a line with both a `budgetRateId` and `noRateApplies: true`, `otherText` on an income type that is not `other`, or `planName`, `workName`, `moneyCategory`
         or `projectCode` on the type `other`.
 
         **OPEN QUESTION: a price above the limit.** Two options:
@@ -807,6 +810,7 @@ paths:
         ASSUMPTION: while the proposal can be edited, limits are checked using today's Thai date, on every read,
         save and submit. After that, the Thai date of the latest submit is used.
         ASSUMPTION: a line is allowed when no limit exists for its category and unit. The team must confirm this.
+        RISK: a student could use `noRateApplies` to avoid a real limit, so show it clearly to staff.
         RISK: another spelling (pcs / piece) or another order of the units also means no limit is found, so a high price could pass.
         The frontend should offer the units from `GET /budget-categories`.
       parameters:
@@ -823,6 +827,7 @@ paths:
                 - activityId: 21
                   categoryId: 2
                   budgetRateId: null
+                  noRateApplies: false
                   description: อาหาร
                   quantity: '50'
                   unit: คน
@@ -834,6 +839,7 @@ paths:
                 - activityId: 21
                   categoryId: 4
                   budgetRateId: null
+                  noRateApplies: false
                   description: คอมพิวเตอร์
                   quantity: '5'
                   unit: เครื่อง
@@ -884,7 +890,7 @@ paths:
       description: |
         Who: only the assigned advisor. Issue: #17. No body needed.
         Changes `submitted` to `waiting_staff_review`.
-        ASSUMPTION: the advisor has no way to disagree.
+        To send it back instead, the advisor uses `POST .../reject`.
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
       responses:
@@ -921,10 +927,15 @@ paths:
     post:
       operationId: rejectProposal
       tags: [Reviews]
-      summary: Staff return the proposal with a reason
+      summary: Return the proposal with a reason
       description: |
-        Who: staff. Issue: #18. Changes `waiting_staff_review` to `rejected`.
-        The student sees the reason, then can edit and submit again.
+        Issues: #17, #18. Changes the status to `rejected`.
+        - Staff: only from `waiting_staff_review`.
+        - The assigned advisor: only from `submitted`. ASSUMPTION: the team must agree on this.
+        - In any other status the answer is 409.
+
+        The student sees the reason, then can edit (also choose another advisor) and submit again.
+        A new submit always goes to the advisor first.
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
       requestBody:
@@ -967,7 +978,7 @@ paths:
       operationId: listReviews
       tags: [Reviews]
       summary: See the decisions and reasons
-      description: "Who: people who can open it. Issue: #18. This is where the student sees why it was rejected."
+      description: "Who: people who can open it. Issue: #18. This is where the student sees why it was returned, and by whom."
       responses:
         '200':
           description: All decisions, oldest first.
@@ -1094,6 +1105,7 @@ components:
                 categoryId: 2
                 categoryName: ค่าใช้สอย
                 budgetRateId: null
+                noRateApplies: false
                 description: อาหาร
                 quantity: '50.00'
                 unit: คน
@@ -1110,6 +1122,7 @@ components:
                 categoryId: 4
                 categoryName: ค่าครุภัณฑ์
                 budgetRateId: null
+                noRateApplies: false
                 description: คอมพิวเตอร์
                 quantity: '5.00'
                 unit: เครื่อง
@@ -1182,7 +1195,7 @@ components:
       enum: [draft, submitted, waiting_staff_review, approved, rejected]
       description: |
         ASSUMPTION: `submitted` = "Pending Advisor Acknowledgement" (#15) or "Submitted" (#17).
-        `waiting_staff_review` = "Waiting for staff review". `rejected` = returned for revision.
+        `waiting_staff_review` = "Waiting for staff review". `rejected` = returned for revision, by the advisor or staff.
 
     DocumentType:
       type: string
@@ -1594,6 +1607,10 @@ components:
           minimum: 1
           nullable: true
           description: The announced limit for this line, chosen from `GET /budget-categories`.
+        noRateApplies:
+          type: boolean
+          default: false
+          description: True = the student says no announced limit fits this item. Then `budgetRateId` must be empty.
         description: { type: string, maxLength: 500, nullable: true, description: รายการ }
         quantity:
           type: string
