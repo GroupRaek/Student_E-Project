@@ -404,6 +404,8 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 | Can a project have more than one type, or more than one CMU strategy? | One type. Several CMU strategies |
 | Must the faculty percentages add up to 100? | No |
 | How should a project without sub-activities fill in sections 6, 8, 9 and 10? | It has one activity: the project itself |
+| Where do a shared plan, or costs of the main project, go when there are also sub-activities? | In an extra activity with the main project's name. It needs no place or indicator of its own |
+| What if a step has only a month, like "ตุลาคม 2569"? An approved sample does this | Save the first and last day of the month |
 | Must income and spending be equal? | No, we only show both totals |
 | Who fills in รหัสงบประมาณ and the income codes (แผนงาน, หมวดเงิน, รหัสโครงการ): the student or staff? | The student can, but they are not required |
 | Section 11 talks about วัตถุประสงค์ (objectives), but the form has no field for them. Where do students write them? | In `description` (section 3) |

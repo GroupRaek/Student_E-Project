@@ -325,13 +325,15 @@ paths:
         |---|---|
         | `details` | `title`, `responsibleUnit`, `description`, `expectedResults`, `advisorId` (still active) |
         | `strategies` | At least 1 CMU and 1 faculty strategy. `percentage` for each faculty one, `otherText` for "other" |
-        | `activities` | At least 1 activity. Each one has a `name`, at least 1 step of each phase, 1 place and 1 indicator. Only a step's `note` can be empty |
+        | `activities` | At least 1 activity, and each one has a `name`. The whole proposal together (not each activity) has at least 1 step of each phase, 1 place and 1 indicator. What is added must be complete, except a step's `note` and a place's `location` |
         | `participants` | At least 1 `target` group. Every group is complete |
         | `members` | One leader |
         | `attachments` | Nothing yet: the form does not list mandatory files |
         | `budget` | At least 1 income source and 1 spending line. See "blocks submitting" in `PUT .../budget` |
 
-        Not required: `projectType`, `coordinatingUnit` and `kpiOwner` (the dev lead reported that an approved proposal left them empty), `jointUnits`, `startDate`, `endDate`, `budgetCode`, and the four plan and code fields of an income source.
+        Not required: `projectType`, `coordinatingUnit` and `kpiOwner` (an approved sample left them empty), `jointUnits`, `startDate`, `endDate`, `budgetCode`, and the four plan and code fields of an income source.
+
+        One plan for the whole project, or costs that belong to no sub-activity: add an activity with the main project's name and put them there.
       responses:
         '200':
           description: The checklist.
@@ -343,7 +345,7 @@ paths:
                 steps:
                   - { key: details, complete: false, issues: [{ field: title, code: REQUIRED, message: Title is required }] }
                   - { key: strategies, complete: true, issues: [] }
-                  - { key: activities, complete: false, issues: [{ field: 'activities.items[0].places', code: REQUIRED, message: At least one place is required }] }
+                  - { key: activities, complete: false, issues: [{ field: activities, code: REQUIRED, message: At least one place is required }] }
                   - { key: participants, complete: true, issues: [] }
                   - { key: members, complete: true, issues: [] }
                   - { key: attachments, complete: true, issues: [] }
@@ -1450,7 +1452,7 @@ components:
             additionalProperties: false
             properties:
               name: { type: string, maxLength: 255, nullable: true, description: ชื่อสถานที่ }
-              location: { type: string, maxLength: 500, nullable: true, description: ตำแหน่งที่ตั้ง เช่น ตำบล/อำเภอ/จังหวัด }
+              location: { type: string, maxLength: 500, nullable: true, description: ตำแหน่งที่ตั้ง เช่น ตำบล/อำเภอ/จังหวัด. Optional. }
         indicators:
           type: array
           description: "[S9] ตัวชี้วัดความสำเร็จของโครงการ"
