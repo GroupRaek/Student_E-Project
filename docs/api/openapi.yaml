@@ -1,0 +1,1641 @@
+openapi: 3.0.3
+info:
+  title: Student E-Project API
+  version: 0.2.0
+  description: |
+    SECOND DRAFT for Release 1. It follows form QF-AD-100-04, sections 1-11. Every request the website (frontend) can send to the backend.
+    To see it as a web page, paste this file into https://editor.swagger.io.
+
+    **Words**
+    - `GET` = read, `POST` = create or do an action, `PUT` = replace all, `PATCH` = change some fields, `DELETE` = remove.
+    - `$ref` = "use the shared part written at the bottom of this file".
+    - ASSUMPTION = the team has not confirmed this yet.
+    - [S6] = section 6 of form QF-AD-100-04. The grey parts of the form (filled in after the project) are not here.
+
+    **Which request saves which part of the form**
+
+    | Form section | Request |
+    |---|---|
+    | 1 (name, type), 2, 3, 11, and the advisor | `PATCH /proposals/{proposalId}` |
+    | 4, 5 | `PUT /proposals/{proposalId}/strategies` |
+    | 1 (sub-activities), 6, 8, 9 | `PUT /proposals/{proposalId}/activities` |
+    | 7 | `PUT /proposals/{proposalId}/participants` |
+    | 10 | `PUT /proposals/{proposalId}/budget` |
+
+    - Each `PUT` saves one whole page of the form: send the complete lists every time. What you leave out is removed.
+      If two members save the same page at the same time, the last save wins.
+    - Lists come back in the same order as they were sent.
+    - Unfinished pages can be saved. `GET .../checklist` shows what is still missing.
+
+    **Who can do what**
+    - *Can open*: the proposal's members, its assigned advisor, and staff (#5).
+      ASSUMPTION: a `draft` is private, so the advisor and staff can open it only after the first submit.
+    - *Can edit*: the proposal's members, only while the status is `draft` or `rejected`.
+    - *Leader only*: submit, delete, and add or remove members.
+      ASSUMPTION: the split between leader and other members is our guess.
+    - The backend checks permission first, then status, then values. A blocked person gets no proposal data.
+
+    **Status flow**
+    - `draft` → `submitted` (waiting for the advisor) → `waiting_staff_review` → `approved` or `rejected`.
+    - ASSUMPTION: `rejected` means returned for revision. The student edits and submits again → `submitted`.
+      Issue #17 plans re-acknowledgement for Sprint 2.
+
+    **Errors**
+    - `400` = we cannot read the request (broken JSON, wrong type, unknown field, bad value in the URL).
+      `422` = we can read it, but a value is missing, too long or breaks a rule.
+    - Any request can also return `500` (our bug), with the same Error shape.
+
+    **Data**
+    - Names here are camelCase (`startDate`). The database columns are snake_case (`start_date`).
+    - Money and quantities are text, like `"1500.00"`, because JavaScript numbers can lose exact decimals.
+    - Times are UTC. The frontend converts them to Thai time.
+
+    **Safety**
+    - Sign-in uses a cookie that page scripts cannot read (HttpOnly, Secure, SameSite=Lax).
+    - Every POST, PUT, PATCH and DELETE must send the `X-CSRF-Token` header, with the token from `GET /me`.
+      This stops other websites from sending requests in the user's name (CSRF).
+    - If the frontend runs on another address, the backend must allow that exact address (CORS), never `*`.
+      The frontend must then use `credentials: 'include'` in `fetch`, and the backend must allow credentials.
+    - Host both on the same site (for example app.example.com and api.example.com), or the sign-in cookie is not sent.
+    - The backend records every view, status change and denied attempt in the audit log (#5).
+      There is no request for reading that log.
+
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Your own computer. The staging (test server) address is not decided yet.
+
+# Sign-in is needed everywhere, except where a request says "security: []".
+security:
+  - sessionCookie: []
+
+tags:
+  - name: System
+  - name: Sign-in
+  - name: Proposals
+  - name: Form sections
+  - name: Members
+  - name: Attachments
+  - name: Budget
+  - name: Reviews
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [System]
+      summary: Check that the backend is running
+      description: "Who: anyone, no sign-in. Issue: #2."
+      security: []
+      responses:
+        '200':
+          description: The backend and database are working.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ok] }
+        '503':
+          description: The backend is running but cannot reach the database.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /auth/login:
+    get:
+      operationId: startLogin
+      tags: [Sign-in]
+      summary: Go to the CMU sign-in page
+      description: |
+        Who: anyone. Issue: #14. ASSUMPTION: the CMU sign-in details are not confirmed (#8).
+
+        Open this as a normal link, not with `fetch`. The backend makes a random `state` value,
+        remembers it in a short-lived cookie and sends it to CMU.
+      security: []
+      responses:
+        '302':
+          description: Sends the browser to CMU.
+          headers:
+            Location: { description: The CMU sign-in page., schema: { type: string } }
+
+  /auth/callback:
+    get:
+      operationId: finishLogin
+      tags: [Sign-in]
+      summary: CMU sends the user back here
+      description: |
+        Who: only CMU's page calls this. Issue: #14. ASSUMPTION: details not confirmed (#8).
+
+        The backend checks that `state` is the value it made. The user must also be active in our `users` table.
+        This is a page change, not a `fetch`, so problems are sent to the frontend sign-in page as `?error=...`:
+
+        | error | The frontend shows |
+        |---|---|
+        | `ACCOUNT_NOT_AUTHORIZED` | "Please sign in with an authorized CMU Account." |
+        | `SIGN_IN_FAILED` | A general "please try again" message (cancelled, or wrong `state`) |
+
+        In both cases no session is created.
+      security: []
+      parameters:
+        - { name: code, in: query, description: One-time code from CMU., schema: { type: string } }
+        - { name: state, in: query, description: The random value from /auth/login., schema: { type: string } }
+        - { name: error, in: query, description: Sent by CMU if sign-in failed., schema: { type: string } }
+      responses:
+        '302':
+          description: Success goes to the frontend home page. A problem goes to the sign-in page with `?error=...`.
+          headers:
+            Location: { description: The frontend page., schema: { type: string } }
+            Set-Cookie: { description: The session cookie. Only sent on success., schema: { type: string } }
+
+  /auth/logout:
+    post:
+      operationId: logout
+      tags: [Sign-in]
+      summary: Sign out
+      description: "Who: any signed-in user. Issue: #14. Ends the session and removes the cookie."
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204': { description: Signed out. }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+
+  /me:
+    get:
+      operationId: getMe
+      tags: [Sign-in]
+      summary: Get the signed-in user
+      description: |
+        Who: any signed-in user. Issue: #14. Use the role to choose which pages to show.
+        The frontend must block pages of other roles and go back to the user's own dashboard.
+        The API itself returns 403 for actions of another role.
+      responses:
+        '200':
+          description: The signed-in user.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Me' }
+              example:
+                id: 1
+                cmuAccount: fake.student@example.com
+                fullName: Fake Student
+                studentId: '000000000'
+                role: student
+                csrfToken: fake-token
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+
+  /advisors:
+    get:
+      operationId: listAdvisors
+      tags: [Proposals]
+      summary: List advisors to choose from
+      description: "Who: students. Issue: #15. Active advisors only, sorted by name."
+      responses:
+        '200':
+          description: The advisors.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Person' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+
+  /proposals:
+    get:
+      operationId: listProposals
+      tags: [Proposals]
+      summary: List the proposals I can open
+      description: |
+        Who: any signed-in user. Issues: #5, #15, #17, #18. Latest update first.
+        - Student: proposals they are a member of.
+        - Advisor: proposals assigned to them, except drafts.
+        - Staff: all proposals, except drafts.
+      parameters:
+        - name: status
+          in: query
+          description: Show only this status.
+          schema: { $ref: '#/components/schemas/ProposalStatus' }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: One page of proposals.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, pageSize, totalItems]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ProposalSummary' }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+                  totalItems: { type: integer, description: Number of proposals on all pages. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+    post:
+      operationId: createProposal
+      tags: [Proposals]
+      summary: Create a draft proposal
+      description: "Who: students. Issue: #15. Every field is optional, so `{}` is fine. The creator becomes the leader."
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody: { $ref: '#/components/requestBodies/ProposalInput' }
+      responses:
+        '201':
+          description: Draft created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Proposal' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '422': { $ref: '#/components/responses/Invalid' }
+
+  /proposals/{proposalId}:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    get:
+      operationId: getProposal
+      tags: [Proposals]
+      summary: Open one proposal
+      description: "Who: people who can open it. Issue: #5."
+      responses:
+        '200': { $ref: '#/components/responses/ProposalOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateProposal
+      tags: [Proposals]
+      summary: Save changes to a proposal
+      description: |
+        Who: people who can edit it. Issue: #15.
+        Send only the fields that changed. `null` makes a field empty.
+        If only one date is sent, it is checked against the other saved date.
+        For form sections 1 (without the sub-activities), 2, 3 and 11, and the advisor.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody: { $ref: '#/components/requestBodies/ProposalInput' }
+      responses:
+        '200': { $ref: '#/components/responses/ProposalOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+    delete:
+      operationId: deleteProposal
+      tags: [Proposals]
+      summary: Delete a draft
+      description: "Who: the leader. Issue: #15. Only a `draft` can be deleted. Everything in it is deleted too: activities, budget, files and the rest."
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204': { description: Deleted. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /proposals/{proposalId}/checklist:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    get:
+      operationId: getChecklist
+      tags: [Proposals]
+      summary: See what is missing before submitting
+      description: |
+        Who: people who can open it. Issue: #15. Uses exactly the same checks as submit.
+        ASSUMPTION (#11): the form does not say which fields are required. This is our suggestion:
+
+        | Step | Needed before submitting |
+        |---|---|
+        | `details` | `title`, `projectType`, `coordinatingUnit`, `responsibleUnit`, `kpiOwner`, `description`, `expectedResults`, `advisorId` (still active) |
+        | `strategies` | At least 1 CMU and 1 faculty strategy. `percentage` for each faculty one, `otherText` for "other" |
+        | `activities` | At least 1 activity. Each one has a `name`, at least 1 step of each phase, 1 place and 1 indicator. Only a step's `note` can be empty |
+        | `participants` | At least 1 `target` group. Every group is complete |
+        | `members` | One leader |
+        | `attachments` | Nothing yet: the form does not list mandatory files |
+        | `budget` | At least 1 income source and 1 spending line. See "blocks submitting" in `PUT .../budget` |
+
+        Not required: `jointUnits`, `startDate`, `endDate`, `budgetCode`, and the four plan and code fields of an income source.
+      responses:
+        '200':
+          description: The checklist.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Checklist' }
+              example:
+                readyToSubmit: false
+                steps:
+                  - { key: details, complete: false, issues: [{ field: title, code: REQUIRED, message: Title is required }] }
+                  - { key: strategies, complete: true, issues: [] }
+                  - { key: activities, complete: false, issues: [{ field: 'activities.items[0].places', code: REQUIRED, message: At least one place is required }] }
+                  - { key: participants, complete: true, issues: [] }
+                  - { key: members, complete: true, issues: [] }
+                  - { key: attachments, complete: true, issues: [] }
+                  - { key: budget, complete: true, issues: [] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /proposals/{proposalId}/submit:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    post:
+      operationId: submitProposal
+      tags: [Proposals]
+      summary: Submit to the advisor
+      description: |
+        Who: the leader. Issues: #15, #16. No body needed.
+        Works from `draft` or `rejected`, and changes the status to `submitted`.
+        "Requires special approval" is only a flag. It does not block submitting, but the line needs a `specialApprovalReason`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { $ref: '#/components/responses/ProposalOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422':
+          description: Not ready. `details` lists every problem at once. The status does not change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                code: PROPOSAL_INCOMPLETE
+                message: The proposal is not ready to submit
+                details:
+                  - { field: title, code: REQUIRED, message: Title is required }
+                  - { field: 'strategies.faculty[0].percentage', code: REQUIRED, message: Percentage is required }
+                  - { field: 'budget.items[1].specialApprovalReason', code: REQUIRED, message: 'Reason is required when a line is over 100,000 THB' }
+                  - { field: 'budget.items[0].unitRate', code: RATE_EXCEEDS_LIMIT, message: Rate exceeds announced limit }
+                  - { field: budget, code: OTHER_EXCEEDS_LIMIT, message: Other must not exceed 10% of total }
+
+  /strategies:
+    get:
+      operationId: listStrategies
+      tags: [Form sections]
+      summary: List the strategies to choose from
+      description: "Who: any signed-in user. Issue: #11. The choices printed in form sections 4 and 5. Active ones only, in the form's order."
+      responses:
+        '200':
+          description: The strategies.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Strategy' }
+              example:
+                items:
+                  - { id: 4, level: cmu, number: 4, name: ส่งเสริมการพัฒนาที่ยั่งยืนด้านการจัดการศึกษาเพื่อรองรับทักษะแห่งอนาคต (Education Platform), isOther: false }
+                  - { id: 6, level: cmu, number: null, name: อื่นๆ, isOther: true }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+
+  /proposals/{proposalId}/strategies:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    get:
+      operationId: getProposalStrategies
+      tags: [Form sections]
+      summary: Get the chosen strategies [S4, S5]
+      description: "Who: people who can open it. Issues: #11, #15."
+      responses:
+        '200': { $ref: '#/components/responses/ProposalStrategiesOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: replaceProposalStrategies
+      tags: [Form sections]
+      summary: Save the chosen strategies [S4, S5]
+      description: |
+        Who: people who can edit it. Issues: #11, #15.
+        Put the faculty strategies in order: the first one is the most important.
+        ASSUMPTION: several CMU strategies are allowed too. The form says so only for the faculty ones.
+        ASSUMPTION: the percentages do not have to add up to 100. The form does not say.
+
+        **Not saved** (422): a strategy that does not exist, is in the wrong list or is chosen twice,
+        `otherText` on a strategy that is not "other", or a percentage of 0 or less, or above 100.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProposalStrategies' }
+            example:
+              cmu:
+                - { strategyId: 4, otherText: null }
+              faculty:
+                - { strategyId: 8, percentage: '60' }
+                - { strategyId: 7, percentage: '40' }
+      responses:
+        '200': { $ref: '#/components/responses/ProposalStrategiesOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+
+  /proposals/{proposalId}/activities:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    get:
+      operationId: getActivities
+      tags: [Form sections]
+      summary: Get the activities with their plan, places and indicators [S1, S6, S8, S9]
+      description: "Who: people who can open it. Issues: #11, #15."
+      responses:
+        '200': { $ref: '#/components/responses/ActivitiesOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: replaceActivities
+      tags: [Form sections]
+      summary: Save all activities with their plan, places and indicators [S1, S6, S8, S9]
+      description: |
+        Who: people who can edit it. Issues: #11, #15.
+        **Always send the `id` of an activity that is already saved.** Budget lines point to it. Without an `id`, a new activity is made.
+        The steps, places and indicators inside an activity have no IDs: they are replaced every time.
+
+        ASSUMPTION: a project without sub-activities still has one activity: the project itself.
+
+        **Not saved**: removing an activity that still has budget lines (409, `ACTIVITY_HAS_BUDGET`).
+        Change the budget first, so nobody loses budget lines by accident.
+        Also not saved (422): an `id` that is not in this proposal or is sent twice, a step that ends before it starts, or text that is too long.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Activities' }
+            example:
+              items:
+                - id: 21
+                  name: อบรมพื้นฐาน (ตัวอย่าง)
+                  planSteps:
+                    - { phase: before, details: เตรียมเอกสาร, startDate: '2030-01-02', endDate: '2030-01-10', note: null }
+                    - { phase: during, details: จัดอบรม, startDate: '2030-01-15', endDate: '2030-01-16', note: null }
+                    - { phase: after, details: สรุปผล, startDate: '2030-01-20', endDate: '2030-01-31', note: null }
+                  places:
+                    - { name: อาคารตัวอย่าง, location: ต.สุเทพ อ.เมือง จ.เชียงใหม่ }
+                  indicators:
+                    - { indicatorType: faculty, name: ความพึงพอใจของผู้เข้าร่วม, targetValue: ร้อยละ 80 }
+      responses:
+        '200': { $ref: '#/components/responses/ActivitiesOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+
+  /proposals/{proposalId}/participants:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    get:
+      operationId: getParticipants
+      tags: [Form sections]
+      summary: Get the target groups and related people [S7]
+      description: "Who: people who can open it. Issues: #11, #15."
+      responses:
+        '200': { $ref: '#/components/responses/ParticipantsOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: replaceParticipants
+      tags: [Form sections]
+      summary: Save the target groups and related people [S7]
+      description: |
+        Who: people who can edit it. Issues: #11, #15.
+
+        **Not saved** (422): a number of people below 1, or text that is too long.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Participants' }
+            example:
+              items:
+                - { groupType: target, description: นักเรียนมัธยม, peopleCount: 50 }
+                - { groupType: related, description: อาจารย์และนักศึกษา, peopleCount: 20 }
+      responses:
+        '200': { $ref: '#/components/responses/ParticipantsOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+
+  /proposals/{proposalId}/members:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    get:
+      operationId: listMembers
+      tags: [Members]
+      summary: List the project members
+      description: "Who: people who can open it. Issue: #5."
+      responses:
+        '200':
+          description: The members, leader first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Member' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      operationId: addMember
+      tags: [Members]
+      summary: Add a student to the project
+      description: |
+        Who: the leader, while the proposal can be edited. Issues: #5, #15.
+
+        ASSUMPTION (#8): the student must already be in our `users` table. This request never creates users,
+        because being in that table is what lets someone sign in.
+        Unknown, blocked and non-student accounts all get the same 422 message.
+        A success still shows that the account exists, with its name and student ID.
+        ASSUMPTION: the team accepts this (#5).
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [cmuAccount]
+              properties:
+                cmuAccount:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                  description: No spaces. The backend changes it to small letters.
+            example: { cmuAccount: fake.member@example.com }
+      responses:
+        '201':
+          description: Added as a normal member.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Member' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+
+  /proposals/{proposalId}/members/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+      - name: userId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Id' }
+    delete:
+      operationId: removeMember
+      tags: [Members]
+      summary: Remove a member
+      description: "Who: the leader, while the proposal can be edited. Issues: #5, #15. The leader cannot be removed (409)."
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204': { description: Removed. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /proposals/{proposalId}/attachments:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    get:
+      operationId: listAttachments
+      tags: [Attachments]
+      summary: List the uploaded files
+      description: "Who: people who can open it. Issues: #5, #15."
+      responses:
+        '200':
+          description: Details of the files, not the files themselves.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Attachment' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      operationId: uploadAttachment
+      tags: [Attachments]
+      summary: Upload one file
+      description: |
+        Who: people who can edit it. Issue: #15.
+        The backend checks the real file type, not only the file name.
+        The largest size and allowed file types are not decided yet.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [documentType, file]
+              properties:
+                documentType: { $ref: '#/components/schemas/DocumentType' }
+                file:
+                  type: string
+                  format: binary
+                  description: Must not be empty. File name up to 255 characters.
+      responses:
+        '201':
+          description: Uploaded.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Attachment' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413':
+          description: The file is too large (`FILE_TOO_LARGE`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '415':
+          description: This file type is not allowed (`FILE_TYPE_NOT_ALLOWED`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422': { $ref: '#/components/responses/Invalid' }
+
+  /proposals/{proposalId}/attachments/{attachmentId}:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+      - name: attachmentId
+        in: path
+        required: true
+        description: Must belong to this proposal. If not, the answer is 404.
+        schema: { $ref: '#/components/schemas/Id' }
+    get:
+      operationId: downloadAttachment
+      tags: [Attachments]
+      summary: Download one file
+      description: "Who: people who can open the proposal. Issue: #5."
+      responses:
+        '200':
+          description: The file itself. The browser saves it instead of opening it.
+          headers:
+            Content-Disposition: { description: Contains the file name., schema: { type: string } }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: deleteAttachment
+      tags: [Attachments]
+      summary: Delete one file
+      description: "Who: people who can edit the proposal. Issue: #15."
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204': { description: Deleted. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /proposals/{proposalId}/budget:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    get:
+      operationId: getBudget
+      tags: [Budget]
+      summary: Get the income and spending tables [S10]
+      description: "Who: people who can open it. Issue: #16."
+      responses:
+        '200': { $ref: '#/components/responses/BudgetOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: replaceBudget
+      tags: [Budget]
+      summary: Save the whole income and spending tables [S10]
+      description: |
+        Who: people who can edit it. Issue: #16.
+        Send both lists every time: the old lines are replaced, so their IDs change.
+        Save the activities first, because each spending line needs an `activityId`.
+        For a sum without numbers on the form (such as ค่าวัสดุ), use quantity 1 and the whole amount as `unitRate`.
+
+        **Saved, but blocks submitting later** (listed in `issues`):
+        - A unit rate above the chosen limit: "Rate exceeds announced limit".
+        - "Other" above 10% of the total: "Other must not exceed 10% of total". Exactly 10% is allowed.
+          ASSUMPTION: the total includes "Other".
+        - A limit exists for this category and units, but none was chosen (`RATE_NOT_SELECTED`).
+        - The chosen limit has another category or other units, or is out of date (`RATE_NOT_VALID`).
+          "Units" means both `unit` and `unit2`.
+        - A line over 100,000 THB without a `specialApprovalReason` (`REQUIRED`). With a reason it can be submitted.
+        - An empty field, no spending lines or no income sources (`REQUIRED`). These can stay empty: `budgetRateId` if there is no limit,
+          `quantity2` with `unit2` (both or neither), `budgetCode`, `specialApprovalReason` up to 100,000 THB,
+          and `planName`, `workName`, `moneyCategory` and `projectCode` of an income source.
+          `otherText` is needed only for the income type `other`.
+
+        **Not saved** (422): quantity of 0 or less, negative price or amount, more than 2 decimals, text too long,
+        or a category, limit or activity that does not exist (or an activity of another proposal).
+        Also `otherText` on an income type that is not `other`, or `planName`, `workName`, `moneyCategory`
+        or `projectCode` on the type `other`.
+
+        **OPEN QUESTION: a price above the limit.** Two options:
+        - A (used now, #16): it blocks submitting.
+        - B (the form's ** note): it is allowed with a reason and special approval.
+          To switch, the backend stops giving `RATE_EXCEEDS_LIMIT` and asks for `specialApprovalReason` instead.
+          The database and this request stay the same.
+
+        ASSUMPTION: income and spending do not have to be equal. The form does not say. Show both totals.
+
+        ASSUMPTION: while the proposal can be edited, limits are checked using today's Thai date, on every read,
+        save and submit. After that, the Thai date of the latest submit is used.
+        ASSUMPTION: a line is allowed when no limit exists for its category and unit. The team must confirm this.
+        RISK: another spelling (pcs / piece) or another order of the units also means no limit is found, so a high price could pass.
+        The frontend should offer the units from `GET /budget-categories`.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Budget' }
+            example:
+              income:
+                - { sourceType: faculty_income, planName: แผนงานตัวอย่าง, workName: งานตัวอย่าง, moneyCategory: หมวดตัวอย่าง, projectCode: FAKE-01, otherText: null, amount: '132000.00' }
+              items:
+                - activityId: 21
+                  categoryId: 2
+                  budgetRateId: null
+                  description: อาหาร
+                  quantity: '50'
+                  unit: คน
+                  quantity2: '2'
+                  unit2: มื้อ
+                  unitRate: '120.00'
+                  budgetCode: null
+                  specialApprovalReason: null
+                - activityId: 21
+                  categoryId: 4
+                  budgetRateId: null
+                  description: คอมพิวเตอร์
+                  quantity: '5'
+                  unit: เครื่อง
+                  quantity2: null
+                  unit2: null
+                  unitRate: '24000.00'
+                  budgetCode: null
+                  specialApprovalReason: ต้องใช้สอนผู้เข้าอบรม (ตัวอย่าง)
+      responses:
+        '200': { $ref: '#/components/responses/BudgetOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
+
+  /budget-categories:
+    get:
+      operationId: listBudgetCategories
+      tags: [Budget]
+      summary: List budget categories and today's price limits
+      description: |
+        Who: any signed-in user. Issues: #9, #16. Active categories only.
+        The 6 categories are the ones printed on the form.
+        ASSUMPTION (#9): `currentRates` starts empty, because staff must confirm the limits first.
+      responses:
+        '200':
+          description: The categories.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/BudgetCategory' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+
+  /proposals/{proposalId}/acknowledge:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    post:
+      operationId: acknowledgeProposal
+      tags: [Reviews]
+      summary: Advisor acknowledges the proposal
+      description: |
+        Who: only the assigned advisor. Issue: #17. No body needed.
+        Changes `submitted` to `waiting_staff_review`.
+        ASSUMPTION: the advisor has no way to disagree.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { $ref: '#/components/responses/ProposalOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /proposals/{proposalId}/approve:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    post:
+      operationId: approveProposal
+      tags: [Reviews]
+      summary: Staff approve the proposal
+      description: |
+        Who: staff. Issue: #18. No body needed.
+        Changes `waiting_staff_review` to `approved`. Before the advisor acknowledges, the answer is 409 (#17).
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { $ref: '#/components/responses/ProposalOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /proposals/{proposalId}/reject:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    post:
+      operationId: rejectProposal
+      tags: [Reviews]
+      summary: Staff return the proposal with a reason
+      description: |
+        Who: staff. Issue: #18. Changes `waiting_staff_review` to `rejected`.
+        The student sees the reason, then can edit and submit again.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  minLength: 1
+                  maxLength: 16000
+                  pattern: '\S'
+                  description: Must not be only spaces.
+            example: { reason: Please add more detail to the description. }
+      responses:
+        '200': { $ref: '#/components/responses/ProposalOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422':
+          description: The reason is missing, only spaces, or too long. The status does not change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example:
+                code: VALIDATION_FAILED
+                message: Reason is required
+                details: [{ field: reason, code: REQUIRED, message: Reason is required }]
+
+  /proposals/{proposalId}/reviews:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    get:
+      operationId: listReviews
+      tags: [Reviews]
+      summary: See the decisions and reasons
+      description: "Who: people who can open it. Issue: #18. This is where the student sees why it was rejected."
+      responses:
+        '200':
+          description: All decisions, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Review' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+# ---------------------------------------------------------------
+# Shared parts, used above through $ref
+# ---------------------------------------------------------------
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: session
+      description: Set by the backend after sign-in. The browser sends it automatically.
+
+  parameters:
+    ProposalId:
+      name: proposalId
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Id' }
+    CsrfToken:
+      name: X-CSRF-Token
+      in: header
+      required: true
+      description: The `csrfToken` from `GET /me`. If it is wrong, the answer is 403 (`CSRF_TOKEN_INVALID`).
+      schema: { type: string }
+
+  requestBodies:
+    ProposalInput:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ProposalInput' }
+          example: { title: Fake project, projectType: special, responsibleUnit: ภาควิชาวิศวกรรมคอมพิวเตอร์ }
+
+  responses:
+    ProposalOk:
+      description: |
+        The proposal as it is now. The example shows a draft. After submit, acknowledge, approve or reject,
+        `status` is the new one.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Proposal' }
+          example:
+            id: 10
+            title: Fake project
+            projectType: special
+            coordinatingUnit: null
+            responsibleUnit: ภาควิชาวิศวกรรมคอมพิวเตอร์
+            jointUnits: null
+            kpiOwner: null
+            description: null
+            expectedResults: null
+            startDate: null
+            endDate: null
+            advisorId: null
+            advisorName: null
+            status: draft
+            submittedAt: null
+            createdAt: '2030-01-01T02:00:00Z'
+            updatedAt: '2030-01-01T02:00:00Z'
+    ProposalStrategiesOk:
+      description: The saved strategies.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ProposalStrategies' }
+          example:
+            cmu:
+              - { strategyId: 4, number: 4, name: ส่งเสริมการพัฒนาที่ยั่งยืนด้านการจัดการศึกษาเพื่อรองรับทักษะแห่งอนาคต (Education Platform), otherText: null }
+            faculty:
+              - strategyId: 8
+                number: 2
+                name: ใส่ใจ นักศึกษา (วิชาการดี ทักษะเด่น บุคลิกเยี่ยม) พัฒนานักศึกษาเพื่อยกระดับทักษะต่างๆ Transferable Skills ทั้ง 6 ด้าน + English Skill + Social Skill รวมถึงสร้างระบบการดูแลด้านอารมณ์
+                percentage: '60.00'
+    ActivitiesOk:
+      description: The saved activities.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Activities' }
+          example:
+            items:
+              - id: 21
+                name: อบรมพื้นฐาน (ตัวอย่าง)
+                planSteps:
+                  - { phase: during, details: จัดอบรม, startDate: '2030-01-15', endDate: '2030-01-16', note: null }
+                places:
+                  - { name: อาคารตัวอย่าง, location: ต.สุเทพ อ.เมือง จ.เชียงใหม่ }
+                indicators:
+                  - { indicatorType: faculty, name: ความพึงพอใจของผู้เข้าร่วม, targetValue: ร้อยละ 80 }
+    ParticipantsOk:
+      description: The saved groups.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Participants' }
+          example:
+            items:
+              - { groupType: target, description: นักเรียนมัธยม, peopleCount: 50 }
+    BudgetOk:
+      description: The saved tables, with calculated values and any problems.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Budget' }
+          example:
+            income:
+              - { sourceType: faculty_income, planName: แผนงานตัวอย่าง, workName: งานตัวอย่าง, moneyCategory: หมวดตัวอย่าง, projectCode: FAKE-01, otherText: null, amount: '132000.00' }
+            items:
+              - id: 5
+                activityId: 21
+                activityName: อบรมพื้นฐาน (ตัวอย่าง)
+                categoryId: 2
+                categoryName: ค่าใช้สอย
+                budgetRateId: null
+                description: อาหาร
+                quantity: '50.00'
+                unit: คน
+                quantity2: '2.00'
+                unit2: มื้อ
+                unitRate: '120.00'
+                budgetCode: null
+                specialApprovalReason: null
+                lineTotal: '12000.00'
+                requiresSpecialApproval: false
+              - id: 6
+                activityId: 21
+                activityName: อบรมพื้นฐาน (ตัวอย่าง)
+                categoryId: 4
+                categoryName: ค่าครุภัณฑ์
+                budgetRateId: null
+                description: คอมพิวเตอร์
+                quantity: '5.00'
+                unit: เครื่อง
+                quantity2: null
+                unit2: null
+                unitRate: '24000.00'
+                budgetCode: null
+                specialApprovalReason: ต้องใช้สอนผู้เข้าอบรม (ตัวอย่าง)
+                lineTotal: '120000.00'
+                requiresSpecialApproval: true
+            incomeTotal: '132000.00'
+            activityTotals:
+              - { activityId: 21, total: '132000.00' }
+            total: '132000.00'
+            otherTotal: '0.00'
+            issues: []
+    BadRequest:
+      description: We cannot read the request (broken JSON, wrong type, unknown field, bad value in the URL).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: BAD_REQUEST, message: The request could not be read }
+    NotSignedIn:
+      description: Not signed in, the session ended, or the account was blocked.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: NOT_SIGNED_IN, message: Please sign in }
+    AccessDenied:
+      description: "Signed in, but not allowed. Never contains proposal data (#5). The code is `CSRF_TOKEN_INVALID` if the CSRF token is missing or wrong."
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: ACCESS_DENIED, message: Access denied }
+    NotFound:
+      description: It does not exist.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: NOT_FOUND, message: Not found }
+    Conflict:
+      description: |
+        Not possible right now. Usually the wrong status (`WRONG_STATUS`).
+        For members also `ALREADY_MEMBER` or `CANNOT_REMOVE_LEADER`. For activities also `ACTIVITY_HAS_BUDGET`.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { code: WRONG_STATUS, message: This action is not possible in the current status }
+    Invalid:
+      description: A value is missing, too long or breaks a rule. Nothing was saved.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            code: VALIDATION_FAILED
+            message: Please check the marked fields
+            details: [{ field: endDate, code: INVALID_VALUE, message: End date must not be before start date }]
+
+  schemas:
+    Id: { type: integer, format: int64, minimum: 1 }
+
+    Money:
+      type: string
+      pattern: '^\d{1,30}\.\d{2}$'
+      description: Thai baht as text, always 2 decimals.
+      example: '1500.00'
+
+    ProposalStatus:
+      type: string
+      enum: [draft, submitted, waiting_staff_review, approved, rejected]
+      description: |
+        ASSUMPTION: `submitted` = "Pending Advisor Acknowledgement" (#15) or "Submitted" (#17).
+        `waiting_staff_review` = "Waiting for staff review". `rejected` = returned for revision.
+
+    DocumentType:
+      type: string
+      minLength: 1
+      maxLength: 100
+      pattern: '\S'
+      description: "What the file is. ASSUMPTION (#11): any text for now, because the form does not list any files."
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: For the frontend code. It does not change.
+          enum:
+            - BAD_REQUEST
+            - NOT_SIGNED_IN
+            - ACCESS_DENIED
+            - CSRF_TOKEN_INVALID
+            - NOT_FOUND
+            - WRONG_STATUS
+            - ALREADY_MEMBER
+            - CANNOT_REMOVE_LEADER
+            - ACTIVITY_HAS_BUDGET
+            - FILE_TOO_LARGE
+            - FILE_TYPE_NOT_ALLOWED
+            - VALIDATION_FAILED
+            - PROPOSAL_INCOMPLETE
+            - INTERNAL_ERROR
+            - DATABASE_UNAVAILABLE
+        message: { type: string, description: For people to read. }
+        details:
+          type: array
+          description: The separate problems, if there are any.
+          items: { $ref: '#/components/schemas/Issue' }
+
+    Issue:
+      type: object
+      description: One problem.
+      required: [field, code, message]
+      properties:
+        field:
+          type: string
+          description: "Where it is, e.g. `title`, `strategies.faculty[0].percentage`, `activities.items[0].planSteps[1].endDate`, `participants.items[0].peopleCount` or `budget.items[0].unitRate`. Counting starts at 0."
+        code:
+          type: string
+          enum:
+            - REQUIRED
+            - TOO_LONG
+            - INVALID_VALUE
+            - ATTACHMENT_MISSING
+            - RATE_EXCEEDS_LIMIT
+            - RATE_NOT_SELECTED
+            - RATE_NOT_VALID
+            - OTHER_EXCEEDS_LIMIT
+        message: { type: string }
+
+    Me:
+      type: object
+      required: [id, cmuAccount, fullName, studentId, role, csrfToken]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        cmuAccount: { type: string, maxLength: 255 }
+        fullName: { type: string, maxLength: 255, nullable: true }
+        studentId: { type: string, maxLength: 20, nullable: true, description: Empty for advisors and staff. }
+        role: { type: string, enum: [student, advisor, staff] }
+        csrfToken: { type: string, description: Send it back in the X-CSRF-Token header. }
+
+    Person:
+      type: object
+      required: [id, name]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        name: { type: string, maxLength: 255, description: "Full name, or the CMU account if no name is saved." }
+
+    ProposalInput:
+      type: object
+      description: |
+        Fields a student can change. The status is not one of them.
+        Form sections 1, 2, 3 and 11, and the advisor. The other sections have their own requests.
+      additionalProperties: false
+      properties:
+        title: { type: string, maxLength: 500, nullable: true, description: "[S1] ชื่อโครงการหลัก" }
+        projectType: { $ref: '#/components/schemas/ProjectType' }
+        coordinatingUnit: { type: string, maxLength: 255, nullable: true, description: "[S2] หน่วยงานประสานและกำกับ" }
+        responsibleUnit: { type: string, maxLength: 255, nullable: true, description: "[S2] หน่วยงานรับผิดชอบหลัก" }
+        jointUnits: { type: string, maxLength: 500, nullable: true, description: "[S2] หน่วยงานร่วมรับผิดชอบ. Can name several." }
+        kpiOwner: { type: string, maxLength: 255, nullable: true, description: "[S2] ผู้กำกับดูแลตัวชี้วัด (KPI OWNER) รองคณบดี/ผู้ช่วยคณบดี" }
+        description:
+          type: string
+          maxLength: 16000
+          nullable: true
+          description: "[S3] หลักการและเหตุผล (principle and reasons). The database limit is 65,535 bytes. One character can use up to 4."
+        expectedResults:
+          type: string
+          maxLength: 16000
+          nullable: true
+          description: |
+            [S11] ผลที่คาดว่าจะได้รับ. The form asks for: 1. the benefits, 2. how they match the objectives, indicators and targets,
+            3. which strategic plan they answer.
+        startDate: { type: string, format: date, nullable: true, description: "Not on the form: its dates are in the activities' plan steps." }
+        endDate: { type: string, format: date, nullable: true, description: Not on the form. Must not be before startDate (422). }
+        advisorId:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+          description: Must be an active advisor from `GET /advisors` (422).
+
+    ProjectType:
+      type: string
+      nullable: true
+      enum: [routine, strategic, special, null]
+      description: "[S1] ประเภทโครงการ: `routine` = ประจำ, `strategic` = กลยุทธ์, `special` = เฉพาะกิจ. ASSUMPTION: only one can be ticked."
+
+    ProposalSummary:
+      type: object
+      required: [id, title, advisorId, advisorName, status, submittedAt, createdAt, updatedAt]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        title: { type: string, maxLength: 500, nullable: true }
+        advisorId: { type: integer, format: int64, nullable: true }
+        advisorName: { type: string, maxLength: 255, nullable: true }
+        status: { $ref: '#/components/schemas/ProposalStatus' }
+        submittedAt: { type: string, format: date-time, nullable: true, description: Time of the latest submit. }
+        createdAt: { type: string, format: date-time }
+        updatedAt:
+          type: string
+          format: date-time
+          description: Changes with the proposal itself, not with its other form sections, members, files or budget.
+
+    Proposal:
+      description: Everything in ProposalSummary, plus the fields below.
+      allOf:
+        - $ref: '#/components/schemas/ProposalSummary'
+        - type: object
+          required: [projectType, coordinatingUnit, responsibleUnit, jointUnits, kpiOwner, description, expectedResults, startDate, endDate]
+          properties:
+            projectType: { $ref: '#/components/schemas/ProjectType' }
+            coordinatingUnit: { type: string, maxLength: 255, nullable: true }
+            responsibleUnit: { type: string, maxLength: 255, nullable: true }
+            jointUnits: { type: string, maxLength: 500, nullable: true }
+            kpiOwner: { type: string, maxLength: 255, nullable: true }
+            description: { type: string, maxLength: 16000, nullable: true }
+            expectedResults: { type: string, maxLength: 16000, nullable: true }
+            startDate: { type: string, format: date, nullable: true }
+            endDate: { type: string, format: date, nullable: true }
+
+    Checklist:
+      type: object
+      required: [readyToSubmit, steps]
+      properties:
+        readyToSubmit: { type: boolean, description: True when every step is complete. }
+        steps:
+          type: array
+          items:
+            type: object
+            required: [key, complete, issues]
+            properties:
+              key: { type: string, enum: [details, strategies, activities, participants, members, attachments, budget] }
+              complete: { type: boolean }
+              issues:
+                type: array
+                items: { $ref: '#/components/schemas/Issue' }
+
+    # In the next schemas: answers always contain every field. When sending, a missing field is saved as empty,
+    # but the fields in "required" must be sent (readOnly ones never).
+    Strategy:
+      type: object
+      required: [id, level, number, name, isOther]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        level: { type: string, enum: [cmu, faculty], description: "cmu = [S4] the university, faculty = [S5] the Faculty of Engineering." }
+        number: { type: integer, nullable: true, description: "ยุทธศาสตร์ที่ ... Empty for \"other\"." }
+        name: { type: string, maxLength: 500 }
+        isOther: { type: boolean, description: "True for อื่นๆ (โปรดระบุ): the student must write `otherText`." }
+
+    ProposalStrategies:
+      type: object
+      additionalProperties: false
+      required: [cmu, faculty]
+      properties:
+        cmu:
+          type: array
+          description: "[S4] ความสอดคล้องกับยุทธศาสตร์มหาวิทยาลัยเชียงใหม่. Answers use the form's order."
+          items:
+            type: object
+            additionalProperties: false
+            required: [strategyId, number, name]
+            properties:
+              strategyId: { $ref: '#/components/schemas/Id' }
+              number: { type: integer, nullable: true, readOnly: true }
+              name: { type: string, maxLength: 500, readOnly: true }
+              otherText: { type: string, maxLength: 500, nullable: true, description: Only for "other". What the student wrote. }
+        faculty:
+          type: array
+          description: "[S5] ความสอดคล้องกับยุทธศาสตร์ของคณะวิศวกรรมศาสตร์. Most important first."
+          items:
+            type: object
+            additionalProperties: false
+            required: [strategyId, number, name]
+            properties:
+              strategyId: { $ref: '#/components/schemas/Id' }
+              number: { type: integer, nullable: true, readOnly: true }
+              name: { type: string, maxLength: 500, readOnly: true }
+              percentage:
+                type: string
+                nullable: true
+                pattern: '^(?!0+(\.0+)?$)(100(\.0{1,2})?|\d{1,2}(\.\d{1,2})?)$'
+                description: เปอร์เซ็นต์ความสอดคล้อง. More than 0, up to 100, up to 2 decimals.
+                example: '60.00'
+
+    Activities:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: กิจกรรมที่ 1, 2, ... in this order.
+          items: { $ref: '#/components/schemas/Activity' }
+
+    Activity:
+      type: object
+      additionalProperties: false
+      required: [planSteps, places, indicators]
+      properties:
+        id: { type: integer, format: int64, minimum: 1, nullable: true, description: Leave it out (or null) for a new activity. Always filled in in answers. }
+        name: { type: string, maxLength: 500, nullable: true, description: "[S1] กิจกรรมย่อย" }
+        planSteps:
+          type: array
+          description: "[S6] แผนการดำเนินงาน"
+          items:
+            type: object
+            additionalProperties: false
+            required: [phase]
+            properties:
+              phase:
+                type: string
+                enum: [before, during, after]
+                description: "`before` = แผนก่อนจัดกิจกรรม, `during` = แผนจัดกิจกรรม, `after` = แผนสรุปและประเมินโครงการ"
+              details: { type: string, maxLength: 1000, nullable: true, description: การดำเนินงาน }
+              startDate: { type: string, format: date, nullable: true, description: ระยะเวลาดำเนินงาน. For `during` these are the exact event days. }
+              endDate: { type: string, format: date, nullable: true, description: Must not be before startDate (422). One day = the same date twice. }
+              note: { type: string, maxLength: 1000, nullable: true, description: หมายเหตุ }
+        places:
+          type: array
+          description: "[S8] สถานที่ดำเนินโครงการ. Only text. This does not book a room."
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              name: { type: string, maxLength: 255, nullable: true, description: ชื่อสถานที่ }
+              location: { type: string, maxLength: 500, nullable: true, description: ตำแหน่งที่ตั้ง เช่น ตำบล/อำเภอ/จังหวัด }
+        indicators:
+          type: array
+          description: "[S9] ตัวชี้วัดความสำเร็จของโครงการ"
+          items:
+            type: object
+            additionalProperties: false
+            required: [indicatorType]
+            properties:
+              indicatorType: { type: string, enum: [faculty, other], description: "`faculty` = ตัวชี้วัดที่กำหนดโดยคณะ, `other` = ตัวชี้วัดอื่นๆ" }
+              name: { type: string, maxLength: 500, nullable: true }
+              targetValue: { type: string, maxLength: 255, nullable: true, description: "ค่าเป้าหมาย. Text, e.g. ร้อยละ 80." }
+
+    Participants:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [groupType]
+            properties:
+              groupType: { type: string, enum: [target, related], description: "`target` = 7.1 กลุ่มเป้าหมาย, `related` = 7.2 ผู้ที่เกี่ยวข้อง" }
+              description: { type: string, maxLength: 500, nullable: true, description: "Who, e.g. ผู้บริหาร/บุคลากร/นักศึกษา." }
+              peopleCount: { type: integer, minimum: 1, maximum: 2147483647, nullable: true, description: จำนวน (คน) }
+
+    Member:
+      type: object
+      required: [userId, name, cmuAccount, studentId, memberRole, addedAt]
+      properties:
+        userId: { $ref: '#/components/schemas/Id' }
+        name: { type: string, maxLength: 255, description: "Full name, or the CMU account if no name is saved." }
+        cmuAccount: { type: string, maxLength: 255 }
+        studentId: { type: string, maxLength: 20, nullable: true }
+        memberRole: { type: string, enum: [leader, member] }
+        addedAt: { type: string, format: date-time }
+
+    Attachment:
+      type: object
+      description: The storage location is private and never sent.
+      required: [id, documentType, fileName, mimeType, sizeBytes, uploadedBy, uploadedAt]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        documentType: { $ref: '#/components/schemas/DocumentType' }
+        fileName: { type: string, maxLength: 255 }
+        mimeType: { type: string, maxLength: 255, description: "Kind of file, e.g. application/pdf." }
+        sizeBytes: { type: integer, format: int64, minimum: 1 }
+        uploadedBy: { $ref: '#/components/schemas/Person' }
+        uploadedAt: { type: string, format: date-time }
+
+    BudgetCategory:
+      type: object
+      required: [id, name, isOther, currentRates]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        name: { type: string, maxLength: 200 }
+        isOther: { type: boolean, description: True for the "Other" category (10% rule). }
+        currentRates:
+          type: array
+          description: Limits that apply today. Can be empty.
+          items:
+            type: object
+            required: [id, rateName, unit, unit2, maxUnitRate, effectiveFrom, effectiveTo, sourceDocument]
+            properties:
+              id: { $ref: '#/components/schemas/Id' }
+              rateName: { type: string, maxLength: 200 }
+              unit: { type: string, maxLength: 50, description: "The limit is \"per\" this, e.g. คน." }
+              unit2: { type: string, maxLength: 50, nullable: true, description: "And also \"per\" this, e.g. มื้อ. Empty = not needed." }
+              maxUnitRate: { $ref: '#/components/schemas/Money' }
+              effectiveFrom: { type: string, format: date }
+              effectiveTo: { type: string, format: date, nullable: true, description: Empty = still in use. }
+              sourceDocument: { type: string, maxLength: 500 }
+
+    Budget:
+      type: object
+      description: Used for sending and receiving. When sending, only `income` and `items` are needed.
+      required: [income, items, incomeTotal, activityTotals, total, otherTotal, issues]
+      properties:
+        income:
+          type: array
+          description: "[S10] ประมาณการรายรับ"
+          items: { $ref: '#/components/schemas/IncomeSource' }
+        items:
+          type: array
+          description: "[S10] ประมาณการรายจ่าย"
+          items: { $ref: '#/components/schemas/BudgetItem' }
+        incomeTotal:
+          readOnly: true
+          description: รวม (income).
+          allOf: [{ $ref: '#/components/schemas/Money' }]
+        activityTotals:
+          type: array
+          readOnly: true
+          description: รวมประมาณการรายจ่าย of each activity, in the order of the activities.
+          items:
+            type: object
+            required: [activityId, total]
+            properties:
+              activityId: { $ref: '#/components/schemas/Id' }
+              total: { $ref: '#/components/schemas/Money' }
+        total:
+          readOnly: true
+          description: ประมาณการรายจ่ายรวมทั้งหมด (all spending).
+          allOf: [{ $ref: '#/components/schemas/Money' }]
+        otherTotal:
+          readOnly: true
+          description: Total of the "Other" category.
+          allOf: [{ $ref: '#/components/schemas/Money' }]
+        issues:
+          type: array
+          readOnly: true
+          description: Problems that block submitting. Empty = no problems.
+          items: { $ref: '#/components/schemas/Issue' }
+
+    IncomeSource:
+      type: object
+      additionalProperties: false
+      required: [sourceType]
+      properties:
+        sourceType:
+          type: string
+          enum: [faculty_income, government, other]
+          description: "`faculty_income` = เงินรายได้, `government` = เงินแผ่นดิน, `other` = อื่นๆ (โปรดระบุ)"
+        planName: { type: string, maxLength: 255, nullable: true, description: "แผนงาน. This and the next three are for faculty_income and government." }
+        workName: { type: string, maxLength: 255, nullable: true, description: งาน/กิจกรรม }
+        moneyCategory: { type: string, maxLength: 255, nullable: true, description: หมวดเงิน }
+        projectCode: { type: string, maxLength: 100, nullable: true, description: รหัสโครงการ }
+        otherText: { type: string, maxLength: 500, nullable: true, description: Only for `other`. What the student wrote. }
+        amount:
+          type: string
+          nullable: true
+          pattern: '^\d{1,10}(\.\d{1,2})?$'
+          description: วงเงิน (บาท). 0 or more. Up to 10 digits, plus up to 2 decimals.
+          example: '5000.00'
+
+    BudgetItem:
+      type: object
+      description: |
+        One line. Fields can be empty while editing.
+        Answers always contain every field. When sending, a missing field is saved as empty.
+        `readOnly` = filled in by the backend. If the frontend sends it, it is ignored.
+      required: [id, activityName, categoryName, lineTotal, requiresSpecialApproval]
+      properties:
+        id: { type: integer, format: int64, readOnly: true }
+        activityId: { type: integer, format: int64, minimum: 1, nullable: true, description: An activity of this proposal. }
+        activityName: { type: string, maxLength: 500, nullable: true, readOnly: true }
+        categoryId: { type: integer, format: int64, minimum: 1, nullable: true }
+        categoryName: { type: string, maxLength: 200, nullable: true, readOnly: true }
+        budgetRateId:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+          description: The announced limit for this line, chosen from `GET /budget-categories`.
+        description: { type: string, maxLength: 500, nullable: true, description: รายการ }
+        quantity:
+          type: string
+          nullable: true
+          pattern: '^(?!0+(\.0+)?$)\d{1,8}(\.\d{1,2})?$'
+          description: The first number. More than 0. Up to 8 digits, plus up to 2 decimals.
+          example: '50.00'
+        unit: { type: string, maxLength: 50, nullable: true, description: "What the first number counts, e.g. คน, ห้อง, ชิ้น." }
+        quantity2:
+          type: string
+          nullable: true
+          pattern: '^(?!0+(\.0+)?$)\d{1,8}(\.\d{1,2})?$'
+          description: The second number, if the form's sum has one. Same limits as `quantity`.
+          example: '2.00'
+        unit2: { type: string, maxLength: 50, nullable: true, description: "What the second number counts, e.g. มื้อ, วัน, ชั่วโมง." }
+        unitRate:
+          type: string
+          nullable: true
+          pattern: '^\d{1,10}(\.\d{1,2})?$'
+          description: The price in baht, e.g. for one person for one meal. 0 or more. Up to 10 digits, plus up to 2 decimals.
+          example: '1500.00'
+        budgetCode: { type: string, maxLength: 100, nullable: true, description: "รหัสงบประมาณ. ASSUMPTION: optional, we do not know who fills it in." }
+        specialApprovalReason: { type: string, maxLength: 1000, nullable: true, description: "เหตุผลความจำเป็น. Needed before submitting when `requiresSpecialApproval` is true." }
+        lineTotal:
+          type: string
+          nullable: true
+          readOnly: true
+          pattern: '^\d{1,26}\.\d{2}$'
+          description: quantity x quantity2 x unitRate, or quantity x unitRate if quantity2 and unit2 are both empty. Empty while a number is missing.
+        requiresSpecialApproval:
+          type: boolean
+          readOnly: true
+          description: |
+            True when lineTotal is over 100,000 THB. Show "Requires special approval".
+            The form's rule is about the total price (ราคารวม). Exactly 100,000 is not flagged.
+
+    Review:
+      type: object
+      required: [id, decision, reason, reviewer, createdAt]
+      properties:
+        id: { $ref: '#/components/schemas/Id' }
+        decision: { type: string, enum: [acknowledged, approved, rejected] }
+        reason: { type: string, maxLength: 16000, nullable: true, description: Always filled in when rejected. }
+        reviewer: { $ref: '#/components/schemas/Person' }
+        createdAt: { type: string, format: date-time }
