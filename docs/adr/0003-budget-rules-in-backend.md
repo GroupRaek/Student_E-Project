@@ -1,7 +1,7 @@
 # ADR-0003: Check budget rules in the backend, with rates stored in the database
-Status: Proposed
+Status: Accepted
 Date: 2026-12-28
-Deciders: Frontend developer (proposer)
+Deciders: Frontend developer, Backend developer
 Related items: #9, #15, #16, NFR #3, NFR #4
 
 ## Context
@@ -30,3 +30,6 @@ Bad / risks:
   test response time against NFR #3.
 - Missing or wrong rates give wrong results. We will confirm rates with
   staff (#9) and store the source document of each rate.
+- Only unit rates can change without a code change. The 100,000 THB and
+  10% limits are still fixed, so letting staff edit them in Release 2
+  needs extra design.
