@@ -2,7 +2,7 @@
 An item is Done only when every applicable box is ticked.
 
 - [ ] **Acceptance Criteria Met:** Reviewer opens the staging link, verifies every acceptance criterion listed in the linked GitHub issue, and ticks the PR box.
-- [ ] **Code Review & Approval:** GitHub Branch Protection blocks merging until at least 1 teammate clicks "Approve" on the PR.
+- [ ] **Git Workflow & Peer Review:** No direct pushes to main are allowed, each member commits using their own GitHub account, and GitHub Branch Protection blocks merging until at least 1 teammate clicks "Approve" on the PR.
 - [ ] **CI Pipeline Passes:** GitHub Actions automatically runs `npm run build`, `npm run lint`, and automated tests on every PR with 0 errors (green checkmark).
 - [ ] **Automated Tests (if logic changed):** GitHub Actions runs unit/integration tests (`npm test`) for new or modified business logic (e.g., QF-AD-100-04 budget rules > 100k THB / "Other" ≤ 10%, review workflow states).
 - [ ] **Deployed & Smoke-Tested:** Auto-deploys to staging on merge; QA opens staging URL and smoke-tests core flows (CMU Account sign-in, proposal drafting, review workflow, field export).
