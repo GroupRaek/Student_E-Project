@@ -42,31 +42,31 @@ classDef external fill:#f8fafc,stroke:#94a3b8,stroke-width:1.5px,stroke-dasharra
 ## 2. Containers (C4 level 2)
 
 ```mermaid
-%%{init: {"theme": "base", "themeVariables": {"fontSize": "16px", "lineColor": "#64748b", "edgeLabelBackground": "#ffffff", "textColor": "#334155"}, "flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 65, "subGraphTitleMargin": {"top": 8, "bottom": 20}}}}%%
+%%{init: {"theme": "base", "themeVariables": {"fontSize": "24px", "lineColor": "#64748b", "edgeLabelBackground": "#ffffff", "textColor": "#334155"}, "flowchart": {"curve": "basis", "nodeSpacing": 15, "padding": 14, "rankSpacing": 52, "subGraphTitleMargin": {"top": 0, "bottom": 8}}}}%%
 flowchart TB
 student(["<b>Student</b><br/>Person"]):::person
 advisor(["<b>Project advisor</b><br/>Person"]):::person
-staff(["<b>Department staff</b><br/>Person"]):::person
+staff(["<b>Department<br/>staff</b><br/>Person"]):::person
 
-subgraph b["<b>Student e-Project</b>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"]
+subgraph b["&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<b>Student e-Project</b>"]
   web("<b>Web app</b><br/>React"):::system
-  api("<b>Backend API</b><br/>Node.js + Express 5"):::system
+  api("<b>Backend API</b><br/>Node.js +<br/>Express 5"):::system
   db[("<b>Database</b><br/>MySQL 8")]:::system
   files("<b>File storage</b><br/>S3-compatible<br/>object storage"):::system
 end
 
 sso("<b>CMU Account</b><br/>External system"):::external
 mail("<b>Email service<br/>(Release 2)</b><br/>External system"):::external
-eproject("<b>Faculty e-Project</b><br/>External system"):::external
+eproject("<b>Faculty<br/>e-Project</b><br/>External system"):::external
 
 student -->|"Writes<br/>proposals<br/>HTTPS"| web
 advisor -->|"Acknowledges<br/>or returns<br/>HTTPS"| web
-staff -->|"Reviews, exports<br/>HTTPS"| web
-staff -->|"Pastes fields"| eproject
+staff -->|"Reviews,<br/>exports<br/>HTTPS"| web
+staff -->|"Pastes<br/>fields"| eproject
 web -->|"Calls<br/>HTTPS/JSON"| api
 api -->|"Reads, writes<br/>SQL"| db
 api -->|"Stores files<br/>HTTPS"| files
-api --->|"Signs in via<br/>HTTPS/OAuth"| sso
+api -->|"Signs in via<br/>HTTPS/OAuth"| sso
 api -..->|"Sends emails<br/>HTTPS (planned)"| mail
 
 classDef person fill:#e0e7ff,stroke:#6366f1,stroke-width:1.5px,color:#1e1b4b
