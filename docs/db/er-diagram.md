@@ -207,7 +207,7 @@ erDiagram
         bigint proposal_id FK
         bigint reviewer_id FK
         enum decision "acknowledged, approved, rejected"
-        text reason "needed if rejected"
+        text reason "needed if rejected, optional comment if acknowledged"
         datetime created_at
     }
     audit_logs {
@@ -316,13 +316,13 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 | Status | Meaning | Next step |
 |---|---|---|
 | `draft` | Student is still writing | Student submits → `submitted` |
-| `submitted` | Waiting for the advisor | Advisor acknowledges → `waiting_staff_review`, or returns it with a reason → `rejected` (ASSUMPTION) |
+| `submitted` | Waiting for the advisor | Advisor acknowledges → `waiting_staff_review`, or returns it with a reason → `rejected`. Or the student withdraws it → `draft` |
 | `waiting_staff_review` | Waiting for staff | Staff decide → `approved` or `rejected` |
 | `rejected` | Returned for revision | Student edits and submits again → `submitted` |
 | `approved` | Finished | None |
 
 - The advisor's return helps when there is a mistake or the wrong advisor was chosen. The student can then change the advisor too.
-- **Still stuck in two cases:** the advisor never answers, or the advisor's account is blocked after the submit. Letting the student withdraw to `draft` would solve both. The team must decide.
+- **Withdraw** helps when the student finds a mistake, the advisor never answers, or the advisor's account is blocked after the submit. It works only until the advisor answers.
 - After a rejection, the student submits again and the proposal goes back to the advisor. Issue #17 plans this step for later: "Re-acknowledgement after staff rejection is a separate item for Sprint 2".
 
 ## Rules the backend must check
@@ -335,12 +335,14 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 - Only a student can create a proposal. The creator is saved as leader at the same time (#15).
 - `advisor_id` must be a user with the advisor role. Members must be students.
 - Only the assigned advisor can acknowledge (#17). Only staff can approve (#18).
-- Returning a proposal (`rejected`) always needs a reason. The assigned advisor can do it only in `submitted` (ASSUMPTION), staff only in `waiting_staff_review` (#18).
+- Only the leader can withdraw, and only in `submitted`.
+- Returning a proposal (`rejected`) always needs a reason. The assigned advisor can do it only in `submitted`, staff only in `waiting_staff_review` (#18).
 
 **Status**
 - Statuses can only change in the order shown above. Staff cannot review before the advisor acknowledges (#17).
 - Students can edit only in `draft` or `rejected`.
-- Only a `draft` can be deleted. The database only blocks deleting proposals that have `reviews` rows.
+- Only a `draft` can be deleted. The database only blocks deleting proposals that have `reviews` rows. That includes a draft that was returned before and then withdrawn, so refuse it with a clear message.
+- Change a status only if it is still the old one (`UPDATE ... WHERE id = ? AND status = 'submitted'`). If no row changed, answer 409. So a withdraw and an acknowledge at the same moment cannot both work. For the advisor's actions, also add `AND advisor_id = ?`, in case the student has just chosen another advisor.
 - A half-finished draft can be saved (#15), but the database always refuses an end date before the start date, a quantity of 0 or less and a negative price. The same goes for a plan step that ends before it starts, a number of people of 0 or less, and a percentage of 0 or less or above 100. Check these first and show a clear message.
 - Save the status change, the `reviews` row (if there is one) and the `audit_logs` row together: all or nothing.
 
@@ -365,11 +367,21 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 - When an attachment row is deleted, delete the stored file too.
 - Use UTC time: run `SET time_zone = '+00:00'` on every database connection. Convert to Thai time only when showing it.
 
+## Decided on 28 Dec 2026
+
+The team left these choices to us.
+
+| Question | Decision |
+|---|---|
+| Which database? | MySQL |
+| Can the advisor return a proposal? (#17) | Yes, with a reason |
+| Can the advisor write a comment when they acknowledge? | Yes, optional. It is saved in `reviews.reason` |
+| Can the student withdraw a proposal? | Yes, the leader can, before the advisor answers. It goes back to `draft` |
+
 ## Open questions
 
 | Question | What we assume for now |
 |---|---|
-| Does the team agree to use MySQL? | Yes. It is the backend developer's choice, but the team has not confirmed it |
 | Status name after submitting? #15 says "Pending Advisor Acknowledgement", #17 says "Submitted" | `submitted` |
 | Is "rejected" the same as "returned for revision"? | Yes, one status: `rejected` |
 | Does CMU sign-in give us role and student ID? (#8) | Maybe not, so we store them ourselves |
@@ -381,9 +393,8 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 
 | Question | What we assume for now |
 |---|---|
+| What if the advisor has an old page open while the student withdraws, edits and submits again? The advisor could then acknowledge a version they have not seen | Not solved yet. Idea: the website sends back the `submittedAt` it showed, and the backend answers 409 if it has changed |
 | Is the 10% for "Other" measured against the whole proposal or each activity? The form says "โครงการ/กิจกรรม" (project/activity). And does that total include "Other"? (#16) | The whole proposal, including "Other" |
-| What if the advisor finds a mistake or is the wrong person? (#17) | The advisor returns it with a reason. The team must agree. The other option is that the student takes it back to `draft` (withdraw), which also helps if the advisor never answers or is blocked |
-| Can the advisor write a comment when they acknowledge? | No. The only text from the advisor is the reason for returning it |
 | Can a student be added as a member before their first sign-in? | Yes, but their `users` row must exist first. Adding a member never creates it |
 | Who creates the first `users` rows and sets each person's role? (#8) | Not decided. #8 suggests a role table managed by staff |
 | Which date decides the price limit: saving, submitting or spending the money? (#16) | Today's Thai date while editing and on submit |
@@ -405,7 +416,7 @@ The API names are in [`openapi.yaml`](../api/openapi.yaml). `[]` = a list.
 | Must the faculty percentages add up to 100? | No |
 | How should a project without sub-activities fill in sections 6, 8, 9 and 10? | It has one activity: the project itself |
 | Where do a shared plan, or costs of the main project, go when there are also sub-activities? | In an extra activity with the main project's name. It needs no place or indicator of its own |
-| What if a step has only a month, like "ตุลาคม 2569"? An approved sample does this | Save the first and last day of the month |
+| What if a step has only a month, like "ตุลาคม 2569"? An approved sample does this | Save the first and last day of the month, but only when the day is not known yet: the form asks for exact dates on event days. The website shows one full month as "ตุลาคม 2569", not "1–31 ตุลาคม", so staff do not think it is a 31-day event |
 | Must income and spending be equal? | No, we only show both totals |
 | Who fills in รหัสงบประมาณ and the income codes (แผนงาน, หมวดเงิน, รหัสโครงการ): the student or staff? | The student can, but they are not required |
 | Section 11 talks about วัตถุประสงค์ (objectives), but the form has no field for them. Where do students write them? | In `description` (section 3) |

@@ -29,15 +29,16 @@ info:
 
     **Who can do what**
     - *Can open*: the proposal's members, its assigned advisor, and staff (#5).
-      ASSUMPTION: a `draft` is private, so the advisor and staff can open it only after the first submit.
+      ASSUMPTION: a `draft` is private, so the advisor and staff cannot open it. This is also true after a withdraw.
     - *Can edit*: the proposal's members, only while the status is `draft` or `rejected`.
-    - *Leader only*: submit, delete, and add or remove members.
+    - *Leader only*: submit, withdraw, delete, and add or remove members.
       ASSUMPTION: the split between leader and other members is our guess.
     - The backend checks permission first, then status, then values. A blocked person gets no proposal data.
 
     **Status flow**
     - `draft` → `submitted` (waiting for the advisor) → `waiting_staff_review` → `approved` or `rejected`.
-    - ASSUMPTION: the advisor can also return a proposal with a reason: `submitted` → `rejected`.
+    - The advisor can also return a proposal with a reason: `submitted` → `rejected` (decided 28 Dec 2026).
+    - The leader can withdraw it before the advisor answers: `submitted` → `draft` (decided 28 Dec 2026).
     - After `approved`, staff copy the data by hand into E-Project, the faculty's separate system.
     - ASSUMPTION: `rejected` means returned for revision. The student edits and submits again → `submitted`.
       Issue #17 plans re-acknowledgement for Sprint 2.
@@ -299,7 +300,7 @@ paths:
       operationId: deleteProposal
       tags: [Proposals]
       summary: Delete a draft
-      description: "Who: the leader. Issue: #15. Only a `draft` can be deleted. Everything in it is deleted too: activities, budget, files and the rest."
+      description: "Who: the leader. Issue: #15. Only a `draft` can be deleted. Everything in it is deleted too: activities, budget, files and the rest. A draft that was returned before and then withdrawn cannot be deleted (409, `PROPOSAL_HAS_REVIEWS`), because its decisions are kept."
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
       responses:
@@ -389,6 +390,33 @@ paths:
                   - { field: 'budget.items[1].specialApprovalReason', code: REQUIRED, message: 'Reason is required when a line is over 100,000 THB' }
                   - { field: 'budget.items[0].unitRate', code: RATE_EXCEEDS_LIMIT, message: Rate exceeds announced limit }
                   - { field: budget, code: OTHER_EXCEEDS_LIMIT, message: Other must not exceed 10% of total }
+
+  /proposals/{proposalId}/withdraw:
+    parameters:
+      - $ref: '#/components/parameters/ProposalId'
+    post:
+      operationId: withdrawProposal
+      tags: [Proposals]
+      summary: Take the proposal back before the advisor answers
+      description: |
+        Who: the leader. Issue: #17. No body needed.
+        Changes `submitted` to `draft`. In any other status the answer is 409.
+        Use it when the student finds a mistake, or the advisor does not answer or is blocked.
+
+        The student can then edit (also choose another advisor) and submit again.
+        Nothing in the proposal is deleted. `submittedAt` keeps the time of the latest submit.
+        No decision is added to `GET .../reviews`. The audit log records the change.
+        If the advisor answers at the same moment, only the first action works. The other one gets 409.
+        After the withdraw, the proposal is a private draft again, so the advisor gets 403.
+      parameters:
+        - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '200': { $ref: '#/components/responses/ProposalOk' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/NotSignedIn' }
+        '403': { $ref: '#/components/responses/AccessDenied' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
 
   /strategies:
     get:
@@ -890,11 +918,25 @@ paths:
       tags: [Reviews]
       summary: Advisor acknowledges the proposal
       description: |
-        Who: only the assigned advisor. Issue: #17. No body needed.
+        Who: only the assigned advisor. Issue: #17.
         Changes `submitted` to `waiting_staff_review`.
         To send it back instead, the advisor uses `POST .../reject`.
+
+        The advisor can add a `comment` (decided 28 Dec 2026). It is optional: the body can be left out.
+        An empty comment, or only spaces, is saved as no comment.
+        Everyone who can open the proposal sees it as `reason` in `GET .../reviews`.
       parameters:
         - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                comment: { type: string, maxLength: 16000, nullable: true }
+            example: { comment: Good plan. Please book the room early. }
       responses:
         '200': { $ref: '#/components/responses/ProposalOk' }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -902,6 +944,7 @@ paths:
         '403': { $ref: '#/components/responses/AccessDenied' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Invalid' }
 
   /proposals/{proposalId}/approve:
     parameters:
@@ -933,7 +976,7 @@ paths:
       description: |
         Issues: #17, #18. Changes the status to `rejected`.
         - Staff: only from `waiting_staff_review`.
-        - The assigned advisor: only from `submitted`. ASSUMPTION: the team must agree on this.
+        - The assigned advisor: only from `submitted`.
         - In any other status the answer is 409.
 
         The student sees the reason, then can edit (also choose another advisor) and submit again.
@@ -980,7 +1023,7 @@ paths:
       operationId: listReviews
       tags: [Reviews]
       summary: See the decisions and reasons
-      description: "Who: people who can open it. Issue: #18. This is where the student sees why it was returned, and by whom."
+      description: "Who: people who can open it. Issue: #18. This is where the student sees why it was returned, and by whom, and the advisor's comment, if there is one."
       responses:
         '200':
           description: All decisions, oldest first.
@@ -1033,7 +1076,7 @@ components:
   responses:
     ProposalOk:
       description: |
-        The proposal as it is now. The example shows a draft. After submit, acknowledge, approve or reject,
+        The proposal as it is now. The example shows a draft. After submit, withdraw, acknowledge, approve or reject,
         `status` is the new one.
       content:
         application/json:
@@ -1168,7 +1211,7 @@ components:
     Conflict:
       description: |
         Not possible right now. Usually the wrong status (`WRONG_STATUS`).
-        For members also `ALREADY_MEMBER` or `CANNOT_REMOVE_LEADER`. For activities also `ACTIVITY_HAS_BUDGET`.
+        For members also `ALREADY_MEMBER` or `CANNOT_REMOVE_LEADER`. For activities also `ACTIVITY_HAS_BUDGET`. For deleting also `PROPOSAL_HAS_REVIEWS`.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
@@ -1223,6 +1266,7 @@ components:
             - ALREADY_MEMBER
             - CANNOT_REMOVE_LEADER
             - ACTIVITY_HAS_BUDGET
+            - PROPOSAL_HAS_REVIEWS
             - FILE_TOO_LARGE
             - FILE_TYPE_NOT_ALLOWED
             - VALIDATION_FAILED
@@ -1441,7 +1485,7 @@ components:
                 enum: [before, during, after]
                 description: "`before` = แผนก่อนจัดกิจกรรม, `during` = แผนจัดกิจกรรม, `after` = แผนสรุปและประเมินโครงการ"
               details: { type: string, maxLength: 1000, nullable: true, description: การดำเนินงาน }
-              startDate: { type: string, format: date, nullable: true, description: ระยะเวลาดำเนินงาน. For `during` these are the exact event days. }
+              startDate: { type: string, format: date, nullable: true, description: "ระยะเวลาดำเนินงาน. For `during` these are the exact event days. Only if the day is not known yet: the first and last day of the month. Show one full month as ตุลาคม 2569, not 1–31 ตุลาคม." }
               endDate: { type: string, format: date, nullable: true, description: Must not be before startDate (422). One day = the same date twice. }
               note: { type: string, maxLength: 1000, nullable: true, description: หมายเหตุ }
         places:
@@ -1655,6 +1699,6 @@ components:
       properties:
         id: { $ref: '#/components/schemas/Id' }
         decision: { type: string, enum: [acknowledged, approved, rejected] }
-        reason: { type: string, maxLength: 16000, nullable: true, description: Always filled in when rejected. }
+        reason: { type: string, maxLength: 16000, nullable: true, description: "rejected: why it was returned, always filled in. acknowledged: the advisor's comment, can be empty." }
         reviewer: { $ref: '#/components/schemas/Person' }
         createdAt: { type: string, format: date-time }

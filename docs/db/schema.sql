@@ -166,6 +166,7 @@ CREATE TABLE activity_plan_steps (
     phase       ENUM('before', 'during', 'after') NOT NULL,
     details     VARCHAR(1000),  -- การดำเนินงาน
     -- ระยะเวลาดำเนินงาน. For 'during' these are the exact event days. One day = the same date twice.
+    -- Only if the day is not known yet: the first and last day of the month.
     start_date  DATE,
     end_date    DATE,
     note        VARCHAR(1000),  -- หมายเหตุ
@@ -357,9 +358,10 @@ CREATE TABLE reviews (
     proposal_id BIGINT NOT NULL,
     reviewer_id BIGINT NOT NULL,
     -- 'acknowledged' is for the advisor. 'approved' is for staff.
-    -- 'rejected' = returned with a reason, by staff or (ASSUMPTION: the team must agree) by the advisor.
+    -- 'rejected' = returned with a reason, by staff or the advisor.
+    -- A student's withdraw is not a decision: it is only in audit_logs.
     decision    ENUM('acknowledged', 'approved', 'rejected') NOT NULL,
-    reason      TEXT,  -- shown to the student
+    reason      TEXT,  -- shown to the student. For 'acknowledged' = the advisor's comment (can be empty)
     created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     INDEX idx_reviews_proposal_time (proposal_id, created_at),
