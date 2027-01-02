@@ -5,33 +5,28 @@ Last updated: 2027-01-03 | Version: srds-p2
 ## 1. System context (C4 level 1)
 
 ```mermaid
-C4Context
-title System context: Student e-Project (Team RAEK)
+%%{init: {"theme": "base", "themeVariables": {"fontSize": "16px", "lineColor": "#64748b", "edgeLabelBackground": "#ffffff", "textColor": "#334155"}, "flowchart": {"curve": "basis", "nodeSpacing": 45, "rankSpacing": 65}}}%%
+flowchart TB
+student(["<b>Student</b><br/>Person"]):::person
+advisor(["<b>Project advisor</b><br/>Person"]):::person
+staff(["<b>Department staff</b><br/>Person"]):::person
 
-Person(student, "Student", "Prepares and submits project proposals")
-Person(advisor, "Project advisor", "Acknowledges proposals or returns them with a reason")
-Person(staff, "Department staff", "Reviews proposals and transfers approved data")
+sys("<b>Student e-Project</b><br/>System"):::system
 
-System_Ext(sso, "CMU Account", "Signs users in")
-System(sys, "Student e-Project", "Guides proposal writing, checks budget rules, tracks review status")
-System_Ext(eproject, "Faculty e-Project", "Official faculty system for project approval")
+sso("<b>CMU Account</b><br/>External system"):::external
+mail("<b>Email service (Release 2)</b><br/>External system"):::external
+eproject("<b>Faculty e-Project</b><br/>External system"):::external
 
-System_Ext(mail, "Email service (Release 2)", "Delivers status notifications")
+student -->|"Submits proposals"| sys
+advisor -->|"Acknowledges or returns"| sys
+staff -->|"Reviews, copies export"| sys
+sys -->|"Signs in via"| sso
+sys -.->|"Sends status emails<br/>(Release 2)"| mail
+staff -->|"Pastes proposal<br/>fields by hand"| eproject
 
-Rel(student, sys, "Submits proposals")
-Rel(advisor, sys, "Acknowledges or returns")
-Rel(staff, sys, "Reviews, copies export")
-Rel(staff, eproject, "Pastes proposal fields by hand")
-Rel(sys, sso, "Signs in via")
-Rel(sys, mail, "Sends status emails (Release 2)")
-
-UpdateRelStyle(student, sys, $offsetX="-110", $offsetY="0")
-UpdateRelStyle(advisor, sys, $offsetX="5", $offsetY="-20")
-UpdateRelStyle(staff, sys, $offsetX="28", $offsetY="15")
-UpdateRelStyle(staff, eproject, $offsetX="5", $offsetY="-25")
-UpdateRelStyle(sys, sso, $offsetX="-32", $offsetY="-15")
-UpdateRelStyle(sys, mail, $offsetX="10", $offsetY="10")
-UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
+classDef person fill:#e0e7ff,stroke:#6366f1,stroke-width:1.5px,color:#1e1b4b
+classDef system fill:#4f46e5,stroke:#4f46e5,color:#ffffff
+classDef external fill:#f8fafc,stroke:#94a3b8,stroke-width:1.5px,stroke-dasharray:5 4,color:#334155
 ```
 
 | Element | Type | Description |
@@ -47,47 +42,37 @@ UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")
 ## 2. Containers (C4 level 2)
 
 ```mermaid
-C4Container
-title Containers: Student e-Project (Team RAEK)
-Person(student, "Student", "Submits proposals")
-Person(advisor, "Project advisor", "Acknowledges or returns")
-Person(staff, "Department staff", "Reviews and exports")
-System_Ext(eproject, "Faculty e-Project", "Official faculty system")
-System_Boundary(b, "Student e-Project") {
-  Container(web, "Web app", "React", "Forms, review pages, status and export view")
-  Container(api, "Backend API", "Node.js + Express 5", "Sign-in, access rules, budget checks, review steps")
-  Boundary(d1, "Data") {
-    ContainerDb(db, "Database", "MySQL 8", "Users, roles, proposals, reviews, audit log")
-  }
-  Boundary(d2, "Files") {
-    Container(files, "File storage", "S3-compatible object storage", "Uploaded attachments")
-  }
-}
-Boundary(ext, "External services") {
-  System_Ext(sso, "CMU Account", "Signs users in")
-  Boundary(r2, "Planned") {
-    System_Ext(mail, "Email service (Release 2)", "Delivers status emails")
-  }
-}
-Rel(student, web, "Writes proposals", "HTTPS")
-Rel(advisor, web, "Acknowledges or returns", "HTTPS")
-Rel(staff, web, "Reviews, exports", "HTTPS")
-Rel(staff, eproject, "Pastes fields")
-Rel(web, api, "Calls", "HTTPS/JSON")
-Rel(api, db, "Reads, writes", "SQL")
-Rel(api, files, "Stores files", "HTTPS")
-Rel(api, sso, "Signs in via", "HTTPS/OAuth")
-Rel(api, mail, "Sends emails", "HTTPS (planned)")
-UpdateRelStyle(student, web, $offsetX="-100", $offsetY="-30")
-UpdateRelStyle(advisor, web, $offsetX="-75", $offsetY="-50")
-UpdateRelStyle(staff, web, $offsetX="30", $offsetY="-30")
-UpdateRelStyle(staff, eproject, $offsetX="-35", $offsetY="-15")
-UpdateRelStyle(web, api, $offsetX="-35", $offsetY="-35")
-UpdateRelStyle(api, db, $offsetX="-90", $offsetY="-10")
-UpdateRelStyle(api, files, $offsetX="10", $offsetY="-20")
-UpdateRelStyle(api, sso, $offsetX="-30", $offsetY="-35")
-UpdateRelStyle(api, mail, $offsetX="-10", $offsetY="-10")
-UpdateLayoutConfig($c4ShapeInRow="4", $c4BoundaryInRow="2")
+%%{init: {"theme": "base", "themeVariables": {"fontSize": "16px", "lineColor": "#64748b", "edgeLabelBackground": "#ffffff", "textColor": "#334155"}, "flowchart": {"curve": "basis", "nodeSpacing": 35, "rankSpacing": 65, "subGraphTitleMargin": {"top": 8, "bottom": 20}}}}%%
+flowchart TB
+student(["<b>Student</b><br/>Person"]):::person
+advisor(["<b>Project advisor</b><br/>Person"]):::person
+staff(["<b>Department staff</b><br/>Person"]):::person
+
+subgraph b["<b>Student e-Project</b>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"]
+  web("<b>Web app</b><br/>React"):::system
+  api("<b>Backend API</b><br/>Node.js + Express 5"):::system
+  db[("<b>Database</b><br/>MySQL 8")]:::system
+  files("<b>File storage</b><br/>S3-compatible<br/>object storage"):::system
+end
+
+sso("<b>CMU Account</b><br/>External system"):::external
+mail("<b>Email service<br/>(Release 2)</b><br/>External system"):::external
+eproject("<b>Faculty e-Project</b><br/>External system"):::external
+
+student -->|"Writes<br/>proposals<br/>HTTPS"| web
+advisor -->|"Acknowledges<br/>or returns<br/>HTTPS"| web
+staff -->|"Reviews, exports<br/>HTTPS"| web
+staff -->|"Pastes fields"| eproject
+web -->|"Calls<br/>HTTPS/JSON"| api
+api -->|"Reads, writes<br/>SQL"| db
+api -->|"Stores files<br/>HTTPS"| files
+api --->|"Signs in via<br/>HTTPS/OAuth"| sso
+api -..->|"Sends emails<br/>HTTPS (planned)"| mail
+
+classDef person fill:#e0e7ff,stroke:#6366f1,stroke-width:1.5px,color:#1e1b4b
+classDef system fill:#4f46e5,stroke:#4f46e5,color:#ffffff
+classDef external fill:#f8fafc,stroke:#94a3b8,stroke-width:1.5px,stroke-dasharray:5 4,color:#334155
+style b fill:#ffffff,stroke:#c7d2fe,stroke-width:1.5px,color:#3730a3
 ```
 
 | Container | Technology | Responsibility | Runs on (staging / production) |
